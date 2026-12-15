@@ -396,11 +396,17 @@ def main(argv=None):
         except Exception as exc:
             # Includes inability to claim metadata.json before an export starts.
             result = {'table':table['name'], 'status':'failed', 'error_type':type(exc).__name__}
+        if result['status'] == 'completed':
+            # Log only after the export, manifest checks, and metadata upload succeed.
+            # This SQL is for manual execution; the archive process never runs it.
+            result['manual_drop_sql'] = f'DROP TABLE {identifier(args.schema)}.{identifier(table["name"])};'
         results.append(result)
         print(json.dumps({'table':table['name'], 'status':result['status'],
                           'exported_rows':result.get('exported_rows'),
                           'archive_uri':result.get('archive_uri'),
-                          'error_type':result.get('error_type')}, default=str), flush=True)
+                          'error_type':result.get('error_type'),
+                          **({'manual_drop_sql': result['manual_drop_sql']}
+                             if result['status'] == 'completed' else {})}, default=str), flush=True)
     summary = {'run_id':run_id, 'database':args.database, 'schema':args.schema,
                'completed_at':utc_now(), 'succeeded':sum(r['status']=='completed' for r in results),
                'failed':sum(r['status']!='completed' for r in results), 'tables':results}

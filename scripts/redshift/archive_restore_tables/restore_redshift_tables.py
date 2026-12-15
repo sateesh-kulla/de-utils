@@ -48,6 +48,16 @@ def quote_ddl_columns(ddl):
     tokens = [(m.group(), m.start(), m.end()) for m in TOKEN.finditer(ddl)
               if not m.group().isspace() and not m.group().startswith(('--', '/*'))]
     edits = {}
+    # SHOW TABLE can emit names containing spaces without identifier quotes.
+    # Locate the type before quoting the complete name, rather than its first word.
+    column_types = {
+        'SMALLINT', 'INT2', 'INTEGER', 'INT', 'INT4', 'BIGINT', 'INT8',
+        'DECIMAL', 'NUMERIC', 'REAL', 'FLOAT4', 'DOUBLE', 'FLOAT8', 'FLOAT',
+        'BOOLEAN', 'BOOL', 'CHAR', 'CHARACTER', 'NCHAR', 'BPCHAR', 'VARCHAR',
+        'NVARCHAR', 'TEXT', 'DATE', 'TIMESTAMP', 'TIMESTAMPTZ', 'TIME',
+        'TIMETZ', 'VARBYTE', 'BINARY', 'GEOMETRY', 'GEOGRAPHY', 'HLLSKETCH', 'SUPER',
+    }
+    spaced_names = {}
     def quote_token(index):
         value, start, end = tokens[index]
         if re.fullmatch(r'[A-Za-z_][A-Za-z_0-9$]*', value):
@@ -70,7 +80,20 @@ def quote_ddl_columns(ddl):
             definition_start = True
         elif definition_start and depth == 1:
             if value.upper() not in constraint_heads:
-                quote_token(i)
+                j = i + 1
+                while (j < len(tokens)
+                       and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9$]*', tokens[j][0])
+                       and tokens[j][0].upper() not in column_types):
+                    j += 1
+                name_tokens = tokens[i:j]
+                if (j > i+1 and j < len(tokens)
+                        and tokens[j][0].upper() in column_types
+                        and all(re.fullmatch(r'[A-Za-z_][A-Za-z_0-9$]*', t[0]) for t in name_tokens)):
+                    name = ddl[tokens[i][1]:tokens[j-1][2]]
+                    spaced_names[tuple(t[0] for t in name_tokens)] = name
+                    edits[tokens[i][1]] = (tokens[j-1][2], identifier(name))
+                else:
+                    quote_token(i)
             definition_start = False
     # Quote column references in keys/constraints too. These lists contain names,
     # not type parameters; commas in DECIMAL, IDENTITY, or defaults are untouched.
@@ -87,9 +110,16 @@ def quote_ddl_columns(ddl):
             continue
         j = opening+1
         while j < len(tokens) and tokens[j][0] != ')':
-            if tokens[j][0] != ',':
-                quote_token(j)
-            j += 1
+            end = j
+            while end < len(tokens) and tokens[end][0] not in {',', ')'}:
+                end += 1
+            name = spaced_names.get(tuple(t[0] for t in tokens[j:end]))
+            if name is not None:
+                edits[tokens[j][1]] = (tokens[end-1][2], identifier(name))
+            else:
+                for index in range(j, end):
+                    quote_token(index)
+            j = end+1 if end < len(tokens) and tokens[end][0] == ',' else end
     for start, (end, replacement) in sorted(edits.items(), reverse=True):
         ddl = ddl[:start]+replacement+ddl[end:]
     notes = ['Quoted column identifiers and key column lists for reserved-word compatibility.'] if edits else []

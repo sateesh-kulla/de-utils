@@ -73,6 +73,8 @@ For each table, the script:
 
 A failed table is reported and subsequent tables are attempted. Exit code 0 means all selected tables completed (or a successful dry run); 1 means a failure; 130 means interrupted. A local JSON run summary is written after normal archive processing. Use `--summary-file PATH` to choose its location.
 
+Successfully archived tables include `manual_drop_sql` in their console JSON and local run summary, for example `DROP TABLE "mart_crm"."crm_performance_rolling_ten";`. This appears only after export, manifest validation, and the completed metadata upload succeed. The script never executes this statement. Failed tables and dry runs do not receive a DROP statement. Test the restoration and confirm that the source has not changed since the archive before manually deleting it.
+
 Empty tables still receive DDL and metadata. A zero-row manifest with no files is valid for an empty table. Recreate its DDL without COPY if there are no rows to restore.
 
 ## AWS references
