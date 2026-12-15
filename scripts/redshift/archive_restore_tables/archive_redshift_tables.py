@@ -20,6 +20,19 @@ class ArchiveError(RuntimeError):
     pass
 
 
+def aws_error_details(exc):
+    """Expose AWS diagnostic codes without logging raw exceptions or credentials."""
+    response = getattr(exc, 'response', None)
+    if not isinstance(response, dict):
+        return {}
+    details = {'aws_error_code': response.get('Error', {}).get('Code'),
+               'aws_operation': getattr(exc, 'operation_name', None),
+               'aws_request_id': response.get('ResponseMetadata', {}).get('RequestId')}
+    if details['aws_error_code'] == 'PreconditionFailed':
+        details['error'] = 'Archive metadata already exists. Use a new --s3-prefix; existing archives are never overwritten.'
+    return {key: value for key, value in details.items() if value is not None}
+
+
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -328,6 +341,7 @@ def archive_table(args, table, run_id, endpoint, s3, bucket, base, connection_fa
         metadata.update(status='failed', validation='not_complete', failed_at=utc_now(),
                         error_type=type(exc).__name__,
                         error=str(exc) if isinstance(exc, ArchiveError) else 'Operation failed; check database/S3 access. For another archive, use a new --s3-prefix.')
+        metadata.update(aws_error_details(exc))
         try:
             put_json(s3, bucket, prefix+'metadata.json', metadata)
         except Exception:
@@ -395,7 +409,10 @@ def main(argv=None):
             result = archive_table(args, table, run_id, endpoint, s3, bucket, base)
         except Exception as exc:
             # Includes inability to claim metadata.json before an export starts.
-            result = {'table':table['name'], 'status':'failed', 'error_type':type(exc).__name__}
+            result = {'table':table['name'], 'status':'failed', 'error_type':type(exc).__name__,
+                      'failed_step':'claim_archive_metadata',
+                      'archive_uri': f's3://{bucket}/'+archive_prefix(base, args.database, args.schema, table['name']),
+                      **aws_error_details(exc)}
         if result['status'] == 'completed':
             # Log only after the export, manifest checks, and metadata upload succeed.
             # This SQL is for manual execution; the archive process never runs it.
@@ -405,6 +422,7 @@ def main(argv=None):
                           'exported_rows':result.get('exported_rows'),
                           'archive_uri':result.get('archive_uri'),
                           'error_type':result.get('error_type'),
+                          **{key: result[key] for key in ('failed_step', 'aws_error_code', 'aws_operation', 'aws_request_id', 'error') if key in result},
                           **({'manual_drop_sql': result['manual_drop_sql']}
                              if result['status'] == 'completed' else {})}, default=str), flush=True)
     summary = {'run_id':run_id, 'database':args.database, 'schema':args.schema,
